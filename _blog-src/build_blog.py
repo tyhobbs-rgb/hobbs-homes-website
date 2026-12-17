@@ -4,11 +4,13 @@
 Run from the repo root:  python3 -I _blog-src/build_blog.py
 Styles, header and footer are copied from tips.html so the blog always matches
 the rest of the site. Logos live in /assets (extracted once from tips.html).
+Also writes sitemap.xml and, for any post without one, a share image at
+assets/share/<slug>.png. Delete an image to have it redrawn (after a title change).
 """
 import json, re, html, glob, os, datetime, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SITE = "https://hobbshomesmt.com"
+SITE = "https://www.hobbshomesmt.com"
 os.chdir(ROOT)
 
 tips = open("tips.html", encoding="utf-8").read()
@@ -62,6 +64,10 @@ BLOG_CSS = """
   .numbers > div { padding: 22px 12px 20px 0; }
   .numbers .n { font-family: 'Playfair Display', serif; font-size: 38px; color: var(--maroon); line-height: 1; }
   .numbers .t { font-size: 13.5px; color: var(--text-soft); margin-top: 8px; line-height: 1.35; }
+  .keep-reading { border-top: 1px solid var(--stone-line); margin-top: 48px; padding-top: 28px; }
+  .keep-reading h2 { font-size: 24px; margin: 0 0 14px; }
+  .keep-reading ul { list-style: none; margin: 0 0 20px; padding: 0; }
+  .keep-reading a { color: var(--maroon); border-bottom: 1px solid var(--maroon); }
   .back-link { display: inline-block; margin-top: 10px; color: var(--maroon); font-size: 15px; }
   @media (max-width: 860px) {
     .blog-hero { padding: 56px 0 52px; }
@@ -146,7 +152,51 @@ CTA = """<section class="bottom-line">
 </section>"""
 
 
-def page(title, description, canonical, body, extra_head="", og_type="website"):
+SHARE_FONT = "/usr/share/fonts/truetype/google-fonts/ofl/gelasio/Gelasio[wght].ttf"
+
+
+def share_image(name, title, label):
+    """Returns the share image URL. Draws the 1200x630 image if it doesn't exist;
+    falls back to the default image if Pillow or the font is missing."""
+    path = f"assets/share/{name}.png"
+    if not os.path.exists(path):
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+            img = Image.new("RGB", (1200, 630), "#1A1A1A")
+            d = ImageDraw.Draw(img)
+            d.rectangle((0, 0, 18, 630), fill="#70002E")
+
+            def font(size):
+                return ImageFont.truetype(SHARE_FONT, size)
+
+            d.text((80, 62), label, font=font(32), fill="#C9A0AF")
+            for size in range(76, 39, -4):
+                f, lines = font(size), [""]
+                for w in title.split():
+                    t = (lines[-1] + " " + w).strip()
+                    if d.textlength(t, font=f) <= 1030:
+                        lines[-1] = t
+                    else:
+                        lines.append(w)
+                if len(lines) * size * 1.22 <= 310:
+                    break
+            for i, line in enumerate(lines):
+                d.text((80, 128 + i * size * 1.22), line, font=f, fill="#FCFBF4")
+            for logo, right in (("hobbs-logo-footer.png", False), ("kw-logo-footer.png", True)):
+                im = Image.open(f"assets/{logo}").convert("RGBA")
+                if right:
+                    im = im.resize((380, round(im.height * 380 / im.width)))
+                x = 1200 - 80 - im.width if right else 80
+                img.paste(im, (x, 525 - im.height // 2), im)
+            os.makedirs("assets/share", exist_ok=True)
+            img.save(path, optimize=True)
+        except (ImportError, OSError) as e:
+            print(f"WARNING: no share image for {name} ({e}); using the default")
+            path = "assets/share/default.png"
+    return f"{SITE}/{path}"
+
+
+def page(title, description, canonical, body, extra_head="", og_type="website", image=""):
     t = html.escape(title, quote=True)
     d = html.escape(description, quote=True)
     return f"""<!DOCTYPE html>
@@ -162,6 +212,10 @@ def page(title, description, canonical, body, extra_head="", og_type="website"):
 <meta property="og:description" content="{d}">
 <meta property="og:url" content="{canonical}">
 <meta property="og:site_name" content="Hobbs Homes">
+<meta property="og:image" content="{image}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
 {HEAD_FONTS}
 <style>{css}{BLOG_CSS}</style>
 {extra_head}
@@ -198,15 +252,29 @@ for f in glob.glob("_blog-src/posts/*.json"):
 posts.sort(key=lambda p: p["date"], reverse=True)
 
 os.makedirs("blog", exist_ok=True)
+default_image = share_image("default", "Straight talk on Missoula real estate.", "The Hobbs Homes Blog")
 
 for p in posts:
     url = f"{SITE}/blog/{p['slug']}"
     mins = reading_minutes(p["body_html"])
+    image = share_image(p["slug"], p["title"], p["category"])
+    # up to three other posts: same category first, then newest
+    others = sorted((o for o in posts if o is not p), key=lambda o: o["category"] != p["category"])[:3]
+    related = ""
+    if others:
+        items = "".join(f'      <li><a href="/blog/{o["slug"]}">{html.escape(o["title"])}</a></li>\n' for o in others)
+        related = f'''    <div class="keep-reading">
+      <h2>Keep reading</h2>
+      <ul>
+{items}      </ul>
+    </div>
+'''
     ld = {
         "@context": "https://schema.org",
         "@type": "BlogPosting",
         "headline": p["title"],
         "description": p["description"],
+        "image": image,
         "datePublished": p["date"],
         "dateModified": p.get("updated", p["date"]),
         "author": {"@type": "Person", "name": "Ty Hobbs", "url": f"{SITE}/about.html"},
@@ -225,11 +293,11 @@ for p in posts:
 <article class="post-body">
   <div class="narrow">
 {p['body_html']}
-    <a class="back-link" href="/blog/">&larr; All posts</a>
+{related}    <a class="back-link" href="/blog/">&larr; All posts</a>
   </div>
 </article>
 {CTA}"""
-    out = page(p["title"] + " | Hobbs Homes", p["description"], url, body, extra, "article")
+    out = page(p["title"] + " | Hobbs Homes", p["description"], url, body, extra, "article", image)
     open(f"blog/{p['slug']}.html", "w", encoding="utf-8").write(out)
 
 cards = ""
@@ -259,6 +327,15 @@ index_body = f"""<section class="blog-hero">
 open("blog/index.html", "w", encoding="utf-8").write(
     page("Blog | Hobbs Homes, Missoula MT",
          "Straight talk on Missoula and Western Montana real estate from Realtor and builder Ty Hobbs: market updates, builder insights, area guides, and stories.",
-         f"{SITE}/blog/", index_body))
+         f"{SITE}/blog/", index_body, image=default_image))
+
+urls = [(f"{SITE}/{u}", None) for u in ("", "about.html", "tips.html", "search.html")]
+urls.append((f"{SITE}/blog/", posts[0]["date"] if posts else None))
+urls += [(f"{SITE}/blog/{p['slug']}", p.get("updated", p["date"])) for p in posts]
+with open("sitemap.xml", "w", encoding="utf-8") as f:
+    f.write('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n')
+    for u, mod in urls:
+        f.write(f"  <url><loc>{u}</loc>" + (f"<lastmod>{mod}</lastmod>" if mod else "") + "</url>\n")
+    f.write("</urlset>\n")
 
 print(f"Built {len(posts)} post(s) + blog index")
